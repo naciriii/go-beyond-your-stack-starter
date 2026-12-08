@@ -61,4 +61,6 @@ curl localhost:3000/api/profiles/1/next
 - `tests/api.rs`: end-to-end tests through the router
 - `.worklog/README.md`: decision log
 - `CLAUDE.md`, `.claude/skills/rust-skills/`: agent configuration (the Rust rules skill is vendored from [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills), MIT)
+- `agent-logs/`: sanitized Claude Code session logs (see `agent-logs/README.md`)
+- `scripts/sanitize_session_logs.py`: the script that removes personal data from them
 - `docs/`: the original challenge brief and stack tiers
