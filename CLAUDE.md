@@ -17,6 +17,7 @@ Challenge brief: `docs/CHALLENGE.md`. Decision log: `.worklog/README.md`.
 - `db.rs`: SQL only. `routes.rs`: HTTP only.
 
 ## Rules
+- When writing or reviewing Rust, use the `rust-skills` skill (`.claude/skills/rust-skills/`) and cite rule ids in reviews.
 - Never commit secrets. The API key comes only from `GEMINI_API_KEY`.
 - Every AI answer is untrusted: drop unknown skill ids, clamp estimates, keep prerequisite order.
 - Every decision gets an entry `Dn` in `.worklog/README.md` in the same commit as its code, and the commit ends with a `Decision: Dn` trailer.

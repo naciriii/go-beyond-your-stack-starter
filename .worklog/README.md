@@ -115,6 +115,18 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D6"`
 - **Looking back:** same choice given the constraint. Free-tier rate limits are the main risk, and the fallback planner covers them.
 
+### D7. Give the coding agent a Rust rules skill
+
+- **When:** day 5
+- **Area:** agent setup
+- **Context:** judges score how idiomatic the Rust is, and Rust is far from my home stack, so I can't always tell idiomatic code from merely working code.
+- **Options considered:** rely on the model's defaults plus clippy; add a curated rules skill for Rust to the repo.
+- **Choice:** vendor the MIT-licensed `rust-skills` skill (268 rules, each with an id) into `.claude/skills/rust-skills/`, and tell the agent in `CLAUDE.md` to use it when writing or reviewing Rust.
+- **Why:** reviews can cite concrete rules (for example `async-fn-in-trait`, `err-no-unwrap-prod`), and the files live in the repo, so the setup is reproducible. Only `SKILL.md`, `rules/` and `references/` were copied, after reviewing them; the upstream scripts were left out.
+- **Agent's role:** I picked the skill. The agent cloned the repo, reviewed the files for anything other than Rust guidance, and copied them in instead of running the `npx` installer.
+- **Commits:** see `git log --grep="Decision: D7"`
+- **Looking back:** next step is a review pass of the codebase against these rules.
+
 ## Anything else
 
 - Built in a short window, so each decision lists day 5.

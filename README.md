@@ -60,5 +60,5 @@ curl localhost:3000/api/profiles/1/next
 - `src/`: the service (see `CLAUDE.md` for the module map)
 - `tests/api.rs`: end-to-end tests through the router
 - `.worklog/README.md`: decision log
-- `CLAUDE.md`: agent configuration
+- `CLAUDE.md`, `.claude/skills/rust-skills/`: agent configuration (the Rust rules skill is vendored from [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills), MIT)
 - `docs/`: the original challenge brief and stack tiers
