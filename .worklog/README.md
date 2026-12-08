@@ -55,6 +55,18 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D1"`
 - **Looking back:** same choice.
 
+### D2. Gap analysis that follows the skill graph
+
+- **When:** day 5
+- **Area:** data
+- **Context:** `skills.json` is a tree (Next.js → Node.js → JavaScript). Taking the goal skills minus the known skills ignores that structure.
+- **Options considered:** a flat set difference; walking the tree so prerequisites are added and children count as knowing their parents.
+- **Choice:** walk the tree. Knowing a skill covers all its ancestors (TypeScript covers JavaScript). Each target brings its missing ancestors along as `prerequisite` items. Skills outside the graph (for example Rust) are kept by name. The path is ordered by depth, so parents always come first. Known skills that are siblings or ancestors of a gap skill produce a "skip this" hint and a lower estimate, except at beginner level.
+- **Why:** the gap respects the graph's structure, and the order of the path comes out of it for free. The logic is pure functions, so it's unit-tested without I/O.
+- **Agent's role:** the agent wrote the modules and tests. I kept the challenge rule that skills can be added and removed by hand.
+- **Commits:** see `git log --grep="Decision: D2"`
+- **Looking back:** a richer graph (edges beyond parent/child, such as "Docker before Kubernetes") would make ordering better.
+
 ## Anything else
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
