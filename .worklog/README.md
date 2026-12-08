@@ -67,6 +67,30 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D2"`
 - **Looking back:** a richer graph (edges beyond parent/child, such as "Docker before Kubernetes") would make ordering better.
 
+### D3. The AI is never a single point of failure
+
+- **When:** day 5
+- **Area:** agent feature
+- **Context:** judges check how the agent feature behaves when the LLM call fails.
+- **Options considered:** AI only, showing an error on failure; AI with a deterministic fallback behind one interface.
+- **Choice:** a `LearningAdvisor` trait (Claude client, test doubles) and a `Planner` that tries the AI, validates the answer and otherwise uses the offline planner (skill-name matching plus role templates for goals). Each result carries an `AiStatus` (`ai` / `fallback` / `off`) with a reason, which is stored per profile and shown as a banner. `LLM_MODE=fail` points the client at a dead address so the fallback can be shown on demand.
+- **Why:** the user always gets a path, and the UI says honestly where it came from. Trade-off: the offline planner is plainer and can't map goals outside the graph.
+- **Agent's role:** the agent proposed the trait and fallback design in the plan, which I approved.
+- **Commits:** see `git log --grep="Decision: D3"`
+- **Looking back:** same choice. With more time I'd cache AI answers per goal.
+
+### D4. Raw HTTP to Claude with schema-constrained JSON, then validation
+
+- **When:** day 5
+- **Area:** agent feature
+- **Context:** there's no official Anthropic SDK for Rust. Free-text answers would need fragile parsing.
+- **Options considered:** a community crate; raw `reqwest` with structured outputs (`output_config.format` as a JSON schema).
+- **Choice:** raw `reqwest` with a JSON schema for each call, parsed straight into serde structs. There's a timeout and one retry, only for 429, 5xx, 529 and network errors. `refusal` and `max_tokens` stop reasons count as failures. The planner then drops unknown skill ids, clamps estimates to 0.5–200 h, fills skipped steps offline, and keeps the AI's order only if prerequisites still come first.
+- **Why:** few dependencies and full control over failure handling. The AI's output is treated as untrusted input. An integration test runs the real client against a fake Claude server (first call 529, then valid JSON).
+- **Agent's role:** the agent wrote the client from the API docs and the tests with a fake server; there's no API key in this environment, so the wire format is tested only against the fake server.
+- **Commits:** see `git log --grep="Decision: D4"`
+- **Looking back:** I'd add the API's server-side refusal fallbacks once tested against the live API.
+
 ## Anything else
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
