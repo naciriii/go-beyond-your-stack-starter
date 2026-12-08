@@ -60,7 +60,9 @@ pub fn analyze(
             if closure.contains(&id) || gap.iter().any(|g| g.skill_id == Some(id)) {
                 continue;
             }
-            let skill = graph.get(id).expect("ancestor exists");
+            let Some(skill) = graph.get(id) else {
+                continue;
+            };
             let source = if target_set.contains(&id) {
                 GapSource::Goal
             } else {

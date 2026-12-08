@@ -127,6 +127,27 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D7"`
 - **Looking back:** next step is a review pass of the codebase against these rules.
 
+### D8. Refactor against the rust-skills rules
+
+- **When:** day 5
+- **Area:** code quality
+- **Context:** after adding the skill (D7), the agent reviewed the codebase against it.
+- **Options considered:** fix only the high-impact findings; fix every finding, including low-priority style rules; leave the code as it was.
+- **Choice:** fix everything that applied, with one documented exception:
+  - `obs-no-sensitive-data`: the API key is an `ApiKey` newtype that prints `[redacted]`, and a test checks it.
+  - `type-no-stringly`: step source, AI feature and AI mode are enums stored as SQL text. The `serde_json::to_value` workaround is gone.
+  - `type-newtype-ids`: `ProfileId` and `StepId` newtypes. A step id can no longer be passed where a profile id is expected.
+  - `api-parse-dont-validate`: `TryFrom<NewProfile> for ValidProfile`; the database only accepts a `ValidProfile`.
+  - `own-borrow-over-clone`, `coll-set-membership`: no clone of the AI draft; deduplication uses a `HashSet` (and a `retain` closure with a side effect is gone).
+  - `num-cast-try-from`: position counters instead of `usize as i64`; the percentage is clamped before casting.
+  - `anti-empty-catch`, `err-expect-bugs-only`, `obs-structured-fields`: the Ctrl-C error is logged, one avoidable `expect` was removed, the listen address is a log field.
+  - `proj-msrv-declare`, `lint-clippy-groups`: `rust-version = "1.85"`, clippy groups set in `[lints.clippy]`, `unsafe_code = "forbid"`.
+  - **Not changed:** `async-fn-in-trait`. The advisor is used as `Arc<dyn LearningAdvisor>`, and native async trait methods are not dyn-compatible, which the rule itself names as its exception. The reason is written on the trait.
+- **Why:** judges score idiomatic code. The database schema and the JSON API are unchanged, so existing data and the UI still work.
+- **Agent's role:** the agent ran the review, wrote the refactor and checked it with tests, clippy and a smoke run of the server. I asked for the review.
+- **Commits:** see `git log --grep="Decision: D8"`
+- **Looking back:** more newtypes (skill names, hours) would go further, but they would touch the API shape.
+
 ## Anything else
 
 - Built in a short window, so each decision lists day 5.

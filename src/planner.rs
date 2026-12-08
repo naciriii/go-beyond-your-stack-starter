@@ -2,17 +2,20 @@
 //! the deterministic planner when it cannot. The caller always gets an answer,
 //! plus an `AiStatus` saying which path produced it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::gap::GapItem;
 use crate::llm::{GoalContext, GoalMapping, LearningAdvisor, PathContext, PathDraft, offline};
 use crate::path::{self, StepDraft};
+use crate::progress::StepSource;
 use crate::skills::SkillGraph;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 pub enum AiMode {
     /// The AI produced the answer.
     Ai,
@@ -50,9 +53,14 @@ impl AiStatus {
     }
 }
 
-/// Which planner wrote a step.
-pub const SOURCE_AI: &str = "ai";
-pub const SOURCE_OFFLINE: &str = "offline";
+/// Which AI-assisted feature a status note belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+pub enum AiFeature {
+    Gap,
+    Path,
+}
 
 #[derive(Clone)]
 pub struct Planner {
@@ -94,13 +102,9 @@ impl Planner {
 
     /// Drops ids that are not in the graph and duplicates.
     fn clean_mapping(&self, mut m: GoalMapping) -> GoalMapping {
-        let mut seen = Vec::new();
-        m.target_ids.retain(|id| {
-            self.graph.get(*id).is_some() && !seen.contains(id) && {
-                seen.push(*id);
-                true
-            }
-        });
+        let mut seen = HashSet::new();
+        m.target_ids
+            .retain(|id| self.graph.get(*id).is_some() && seen.insert(*id));
         m.extra_skills.retain(|s| !s.trim().is_empty());
         m.extra_skills.truncate(4);
         m
@@ -110,12 +114,12 @@ impl Planner {
     pub async fn draft_path(
         &self,
         ctx: &PathContext<'_>,
-    ) -> (Vec<(StepDraft, &'static str)>, AiStatus) {
+    ) -> (Vec<(StepDraft, StepSource)>, AiStatus) {
         let ordered = path::order_gap(&self.graph, ctx.gap);
         let offline = || {
             path::offline_path(&self.graph, &ordered, ctx.known, ctx.years_experience)
                 .into_iter()
-                .map(|s| (s, SOURCE_OFFLINE))
+                .map(|s| (s, StepSource::Offline))
                 .collect()
         };
         if ordered.is_empty() {
@@ -132,9 +136,9 @@ impl Planner {
             ..*ctx
         };
         match advisor.draft_path(&ctx).await {
-            Ok(draft) => {
-                let (steps, filled) = self.merge_draft(draft.clone(), &ordered, &ctx);
-                let mut note = draft.coach_note;
+            Ok(PathDraft { steps, coach_note }) => {
+                let (steps, filled) = self.merge_draft(steps, &ordered, &ctx);
+                let mut note = coach_note;
                 if filled > 0 {
                     note.push_str(&format!(" ({filled} step(s) were missing from the AI answer and were filled in by the basic planner.)"));
                 }
@@ -151,12 +155,12 @@ impl Planner {
     /// The AI's order is used only if it still respects prerequisites.
     fn merge_draft(
         &self,
-        draft: PathDraft,
+        drafts: Vec<StepDraft>,
         ordered: &[GapItem],
         ctx: &PathContext<'_>,
-    ) -> (Vec<(StepDraft, &'static str)>, usize) {
+    ) -> (Vec<(StepDraft, StepSource)>, usize) {
         let mut ai_steps: Vec<(GapItem, StepDraft)> = Vec::new();
-        for mut step in draft.steps {
+        for mut step in drafts {
             let Some(item) = ordered
                 .iter()
                 .find(|g| g.name.eq_ignore_ascii_case(step.skill_name.trim()))
@@ -190,15 +194,15 @@ impl Planner {
         }
 
         let mut filled = 0;
-        let mut out: Vec<(StepDraft, &'static str)> = Vec::new();
+        let mut out: Vec<(StepDraft, StepSource)> = Vec::with_capacity(order.len());
         for item in &order {
             match ai_steps.iter().find(|(g, _)| g.name == item.name) {
-                Some((_, step)) => out.push((step.clone(), SOURCE_AI)),
+                Some((_, step)) => out.push((step.clone(), StepSource::Ai)),
                 None => {
                     filled += 1;
                     out.push((
                         path::offline_step(&self.graph, item, ctx.known, ctx.years_experience),
-                        SOURCE_OFFLINE,
+                        StepSource::Offline,
                     ));
                 }
             }
@@ -293,7 +297,7 @@ mod tests {
         let (steps, status) = p.draft_path(&ctx).await;
         assert_eq!(status.mode, AiMode::Fallback);
         assert_eq!(steps.len(), 2);
-        assert!(steps.iter().all(|(_, src)| *src == SOURCE_OFFLINE));
+        assert!(steps.iter().all(|(_, src)| *src == StepSource::Offline));
     }
 
     #[tokio::test]
@@ -321,7 +325,11 @@ mod tests {
         let (steps, status) = p.draft_path(&ctx).await;
         let names: Vec<_> = steps.iter().map(|(s, _)| s.skill_name.as_str()).collect();
         assert_eq!(names, vec!["JavaScript", "Node.js", "Next.js"]);
-        assert_eq!(steps[1].1, SOURCE_OFFLINE, "missing step filled offline");
+        assert_eq!(
+            steps[1].1,
+            StepSource::Offline,
+            "missing step filled offline"
+        );
         assert_eq!(steps[0].0.est_hours, 200.0, "absurd estimate clamped");
         assert!(steps[0].0.transfer_hint.is_none());
         assert!(status.message.contains("filled in"));

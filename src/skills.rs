@@ -114,6 +114,7 @@ impl SkillGraph {
     /// (so "Go" matches "learn Go" but not "Google").
     pub fn mentioned_in(&self, text: &str) -> Vec<SkillId> {
         let haystack = format!(" {} ", normalize(text));
+        let mut seen = HashSet::new();
         let mut found = Vec::new();
         let names = self
             .skills
@@ -121,7 +122,7 @@ impl SkillGraph {
             .map(|s| (normalize(&s.name), s.id))
             .chain(ALIASES.iter().map(|(a, id)| (a.to_string(), *id)));
         for (name, id) in names {
-            if contains_word(&haystack, &name) && !found.contains(&id) {
+            if contains_word(&haystack, &name) && seen.insert(id) {
                 found.push(id);
             }
         }

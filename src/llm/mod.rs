@@ -72,6 +72,10 @@ impl AdvisorError {
     }
 }
 
+/// `async_trait` rather than native `async fn` in traits (rule `async-fn-in-trait`):
+/// the advisor is picked at runtime and stored as `Arc<dyn LearningAdvisor>`, and
+/// native async trait methods are not dyn-compatible. One boxed future per LLM
+/// call is negligible next to the network round trip.
 #[async_trait]
 pub trait LearningAdvisor: Send + Sync {
     async fn map_goal(&self, ctx: &GoalContext<'_>) -> Result<GoalMapping, AdvisorError>;

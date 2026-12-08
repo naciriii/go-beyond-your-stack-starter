@@ -1,12 +1,27 @@
 //! Progress check: what is done, what comes next, and what a re-plan changes.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::gap::GapItem;
 
+/// Database id of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
+#[serde(transparent)]
+#[sqlx(transparent)]
+pub struct StepId(pub i64);
+
+/// Which planner wrote a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+pub enum StepSource {
+    Ai,
+    Offline,
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Step {
-    pub id: i64,
+    pub id: StepId,
     pub position: i64,
     pub skill_name: String,
     pub title: String,
@@ -15,8 +30,7 @@ pub struct Step {
     pub transfer_hint: Option<String>,
     pub done: bool,
     pub done_at: Option<String>,
-    /// "ai" or "offline": who wrote this step.
-    pub source: String,
+    pub source: StepSource,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,7 +48,9 @@ pub fn summarize(steps: &[Step]) -> Progress {
     let remaining_hours: f64 = steps.iter().filter(|s| !s.done).map(|s| s.est_hours).sum();
     let done_steps = steps.iter().filter(|s| s.done).count();
     let percent = if total_hours > 0.0 {
-        (((total_hours - remaining_hours) / total_hours) * 100.0).round() as u8
+        let ratio = ((total_hours - remaining_hours) / total_hours).clamp(0.0, 1.0);
+        // `as` is fine here: the value is clamped to 0..=100 above.
+        (ratio * 100.0).round() as u8
     } else {
         0
     };
@@ -103,7 +119,7 @@ mod tests {
 
     fn step(id: i64, name: &str, hours: f64, done: bool) -> Step {
         Step {
-            id,
+            id: StepId(id),
             position: id,
             skill_name: name.into(),
             title: format!("Learn {name}"),
@@ -112,7 +128,7 @@ mod tests {
             transfer_hint: None,
             done,
             done_at: None,
-            source: "offline".into(),
+            source: StepSource::Offline,
         }
     }
 

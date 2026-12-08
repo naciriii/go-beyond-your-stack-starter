@@ -20,9 +20,15 @@ pub struct KnownSkill {
     pub level: Level,
 }
 
+/// Database id of a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
+#[serde(transparent)]
+#[sqlx(transparent)]
+pub struct ProfileId(pub i64);
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Profile {
-    pub id: i64,
+    pub id: ProfileId,
     pub name: String,
     pub years_experience: i64,
     pub goal: String,
@@ -54,18 +60,51 @@ pub enum ProfileError {
     Experience,
 }
 
-impl NewProfile {
-    pub fn validate(&self) -> Result<(), ProfileError> {
-        if self.name.trim().is_empty() {
+/// A profile that passed validation, with names trimmed. Only constructed
+/// through `TryFrom<NewProfile>`, so holding one proves the input was checked.
+#[derive(Debug, Clone)]
+pub struct ValidProfile {
+    name: String,
+    years_experience: u32,
+    goal: String,
+    skills: Vec<NewSkill>,
+}
+
+impl TryFrom<NewProfile> for ValidProfile {
+    type Error = ProfileError;
+
+    fn try_from(input: NewProfile) -> Result<Self, Self::Error> {
+        let name = input.name.trim();
+        let goal = input.goal.trim();
+        if name.is_empty() {
             return Err(ProfileError::EmptyName);
         }
-        if self.goal.trim().is_empty() {
+        if goal.is_empty() {
             return Err(ProfileError::EmptyGoal);
         }
-        if self.years_experience > 60 {
+        if input.years_experience > 60 {
             return Err(ProfileError::Experience);
         }
-        Ok(())
+        Ok(Self {
+            name: name.to_owned(),
+            years_experience: input.years_experience,
+            goal: goal.to_owned(),
+            skills: input.skills,
+        })
+    }
+}
+
+impl ValidProfile {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn years_experience(&self) -> u32 {
+        self.years_experience
+    }
+
+    pub fn goal(&self) -> &str {
+        &self.goal
     }
 
     /// Links each skill to the graph where possible and drops blank or duplicate entries.
@@ -121,7 +160,7 @@ mod tests {
             ("Rust", Level::Beginner),
             ("  ", Level::Beginner),
         ]);
-        let known = p.resolve_skills(&g);
+        let known = ValidProfile::try_from(p).unwrap().resolve_skills(&g);
         assert_eq!(known.len(), 2);
         assert_eq!(known[0].name, "React.js");
         assert_eq!(known[0].skill_id, Some(9));
@@ -129,9 +168,22 @@ mod tests {
     }
 
     #[test]
+    fn valid_profile_is_trimmed() {
+        let mut p = input(&[]);
+        p.name = "  Sam ".into();
+        p.goal = " learn Go\n".into();
+        let valid = ValidProfile::try_from(p).unwrap();
+        assert_eq!(valid.name(), "Sam");
+        assert_eq!(valid.goal(), "learn Go");
+    }
+
+    #[test]
     fn rejects_empty_goal() {
         let mut p = input(&[]);
         p.goal = " ".into();
-        assert_eq!(p.validate(), Err(ProfileError::EmptyGoal));
+        assert_eq!(
+            ValidProfile::try_from(p).err(),
+            Some(ProfileError::EmptyGoal)
+        );
     }
 }

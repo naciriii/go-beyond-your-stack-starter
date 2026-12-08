@@ -38,7 +38,7 @@ fn advisor_from_env() -> anyhow::Result<Option<Arc<dyn LearningAdvisor>>> {
         var_or("GEMINI_BASE_URL", gemini::DEFAULT_BASE_URL)
     };
     let config = GeminiConfig {
-        api_key,
+        api_key: api_key.into(),
         model: var_or("GEMINI_MODEL", gemini::DEFAULT_MODEL),
         base_url,
         timeout: Duration::from_secs(
@@ -72,10 +72,12 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    tracing::info!("Pathwise listening on http://{addr}");
+    tracing::info!(%addr, "Pathwise listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::error!(%error, "cannot listen for Ctrl-C, shutting down");
+            }
         })
         .await?;
     Ok(())

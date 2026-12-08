@@ -8,9 +8,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 use crate::gap::GapItem;
 use crate::path::StepDraft;
-use crate::planner::AiStatus;
-use crate::profile::{KnownSkill, NewProfile, Profile};
-use crate::progress::Step;
+use crate::planner::{AiFeature, AiMode, AiStatus};
+use crate::profile::{KnownSkill, Profile, ProfileId, ValidProfile};
+use crate::progress::{Step, StepId, StepSource};
 
 pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
     let options = SqliteConnectOptions::from_str(url)?
@@ -28,16 +28,16 @@ pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
 
 pub async fn create_profile(
     pool: &SqlitePool,
-    input: &NewProfile,
+    input: &ValidProfile,
     skills: &[KnownSkill],
-) -> Result<i64, sqlx::Error> {
+) -> Result<ProfileId, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let id = sqlx::query_scalar::<_, i64>(
+    let id = sqlx::query_scalar::<_, ProfileId>(
         "INSERT INTO profiles (name, years_experience, goal) VALUES (?, ?, ?) RETURNING id",
     )
-    .bind(input.name.trim())
-    .bind(i64::from(input.years_experience))
-    .bind(input.goal.trim())
+    .bind(input.name())
+    .bind(i64::from(input.years_experience()))
+    .bind(input.goal())
     .fetch_one(&mut *tx)
     .await?;
     for s in skills {
@@ -55,7 +55,7 @@ pub async fn create_profile(
     Ok(id)
 }
 
-pub async fn profile(pool: &SqlitePool, id: i64) -> Result<Option<Profile>, sqlx::Error> {
+pub async fn profile(pool: &SqlitePool, id: ProfileId) -> Result<Option<Profile>, sqlx::Error> {
     sqlx::query_as("SELECT id, name, years_experience, goal, created_at FROM profiles WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
@@ -64,7 +64,7 @@ pub async fn profile(pool: &SqlitePool, id: i64) -> Result<Option<Profile>, sqlx
 
 pub async fn known_skills(
     pool: &SqlitePool,
-    profile_id: i64,
+    profile_id: ProfileId,
 ) -> Result<Vec<KnownSkill>, sqlx::Error> {
     sqlx::query_as(
         "SELECT name, skill_id, level FROM profile_skills WHERE profile_id = ? ORDER BY rowid",
@@ -74,7 +74,7 @@ pub async fn known_skills(
     .await
 }
 
-pub async fn gap(pool: &SqlitePool, profile_id: i64) -> Result<Vec<GapItem>, sqlx::Error> {
+pub async fn gap(pool: &SqlitePool, profile_id: ProfileId) -> Result<Vec<GapItem>, sqlx::Error> {
     sqlx::query_as(
         "SELECT name, skill_id, source FROM gap_items WHERE profile_id = ? ORDER BY position",
     )
@@ -85,7 +85,7 @@ pub async fn gap(pool: &SqlitePool, profile_id: i64) -> Result<Vec<GapItem>, sql
 
 pub async fn replace_gap(
     pool: &SqlitePool,
-    profile_id: i64,
+    profile_id: ProfileId,
     items: &[GapItem],
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -93,12 +93,12 @@ pub async fn replace_gap(
         .bind(profile_id)
         .execute(&mut *tx)
         .await?;
-    for (position, item) in items.iter().enumerate() {
+    for (position, item) in (0_i64..).zip(items) {
         sqlx::query(
             "INSERT INTO gap_items (profile_id, position, name, skill_id, source) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(profile_id)
-        .bind(position as i64)
+        .bind(position)
         .bind(&item.name)
         .bind(item.skill_id)
         .bind(item.source)
@@ -111,7 +111,7 @@ pub async fn replace_gap(
 /// Adds one item at the end. Returns false if it was already there.
 pub async fn add_gap_item(
     pool: &SqlitePool,
-    profile_id: i64,
+    profile_id: ProfileId,
     item: &GapItem,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
@@ -130,7 +130,7 @@ pub async fn add_gap_item(
 
 pub async fn remove_gap_item(
     pool: &SqlitePool,
-    profile_id: i64,
+    profile_id: ProfileId,
     name: &str,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM gap_items WHERE profile_id = ? AND name = ?")
@@ -144,7 +144,7 @@ pub async fn remove_gap_item(
 const STEP_COLUMNS: &str =
     "id, position, skill_name, title, description, est_hours, transfer_hint, done, done_at, source";
 
-pub async fn steps(pool: &SqlitePool, profile_id: i64) -> Result<Vec<Step>, sqlx::Error> {
+pub async fn steps(pool: &SqlitePool, profile_id: ProfileId) -> Result<Vec<Step>, sqlx::Error> {
     sqlx::query_as(&format!(
         "SELECT {STEP_COLUMNS} FROM steps WHERE profile_id = ? ORDER BY position"
     ))
@@ -156,8 +156,8 @@ pub async fn steps(pool: &SqlitePool, profile_id: i64) -> Result<Vec<Step>, sqlx
 /// Replaces every pending step with `drafts`, keeping completed steps first.
 pub async fn replace_pending_steps(
     pool: &SqlitePool,
-    profile_id: i64,
-    drafts: &[(StepDraft, &str)],
+    profile_id: ProfileId,
+    drafts: &[(StepDraft, StepSource)],
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM steps WHERE profile_id = ? AND done = 0")
@@ -165,25 +165,26 @@ pub async fn replace_pending_steps(
         .execute(&mut *tx)
         .await?;
     // Re-number completed steps 0..n so new ones follow them.
-    let done_ids: Vec<i64> =
+    let done_ids: Vec<StepId> =
         sqlx::query_scalar("SELECT id FROM steps WHERE profile_id = ? ORDER BY position")
             .bind(profile_id)
             .fetch_all(&mut *tx)
             .await?;
-    for (position, id) in done_ids.iter().enumerate() {
+    let mut positions = 0_i64..;
+    for (position, id) in positions.by_ref().zip(&done_ids) {
         sqlx::query("UPDATE steps SET position = ? WHERE id = ?")
-            .bind(position as i64)
+            .bind(position)
             .bind(id)
             .execute(&mut *tx)
             .await?;
     }
-    for (offset, (draft, source)) in drafts.iter().enumerate() {
+    for (position, (draft, source)) in positions.zip(drafts) {
         sqlx::query(
             "INSERT INTO steps (profile_id, position, skill_name, title, description, est_hours, transfer_hint, source)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(profile_id)
-        .bind((done_ids.len() + offset) as i64)
+        .bind(position)
         .bind(&draft.skill_name)
         .bind(&draft.title)
         .bind(&draft.description)
@@ -199,9 +200,9 @@ pub async fn replace_pending_steps(
 /// Marks a step done or not done. Returns its profile id, or None if there is no such step.
 pub async fn set_step_done(
     pool: &SqlitePool,
-    step_id: i64,
+    step_id: StepId,
     done: bool,
-) -> Result<Option<i64>, sqlx::Error> {
+) -> Result<Option<ProfileId>, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE steps SET done = ?, done_at = CASE WHEN ? THEN datetime('now') END
          WHERE id = ? RETURNING profile_id",
@@ -215,21 +216,17 @@ pub async fn set_step_done(
 
 pub async fn save_ai_note(
     pool: &SqlitePool,
-    profile_id: i64,
-    kind: &str,
+    profile_id: ProfileId,
+    feature: AiFeature,
     status: &AiStatus,
 ) -> Result<(), sqlx::Error> {
-    let mode = serde_json::to_value(status.mode)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default();
     sqlx::query(
         "INSERT INTO ai_notes (profile_id, kind, mode, message) VALUES (?, ?, ?, ?)
          ON CONFLICT (profile_id, kind) DO UPDATE SET mode = excluded.mode, message = excluded.message, created_at = datetime('now')",
     )
     .bind(profile_id)
-    .bind(kind)
-    .bind(mode)
+    .bind(feature)
+    .bind(status.mode)
     .bind(&status.message)
     .execute(pool)
     .await?;
@@ -238,13 +235,16 @@ pub async fn save_ai_note(
 
 #[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
 pub struct AiNote {
-    pub kind: String,
-    pub mode: String,
+    pub kind: AiFeature,
+    pub mode: AiMode,
     pub message: String,
     pub created_at: String,
 }
 
-pub async fn ai_notes(pool: &SqlitePool, profile_id: i64) -> Result<Vec<AiNote>, sqlx::Error> {
+pub async fn ai_notes(
+    pool: &SqlitePool,
+    profile_id: ProfileId,
+) -> Result<Vec<AiNote>, sqlx::Error> {
     sqlx::query_as(
         "SELECT kind, mode, message, created_at FROM ai_notes WHERE profile_id = ? ORDER BY kind",
     )

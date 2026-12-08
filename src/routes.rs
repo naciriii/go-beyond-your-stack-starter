@@ -12,9 +12,9 @@ use sqlx::SqlitePool;
 use crate::db::{self, AiNote};
 use crate::gap::{self, GapItem, GapSource};
 use crate::llm::{GoalContext, PathContext};
-use crate::planner::{AiStatus, Planner};
-use crate::profile::{KnownSkill, NewProfile, Profile, ProfileError};
-use crate::progress::{self, Progress, ReplanDiff, Step};
+use crate::planner::{AiFeature, AiStatus, Planner};
+use crate::profile::{KnownSkill, NewProfile, Profile, ProfileError, ProfileId, ValidProfile};
+use crate::progress::{self, Progress, ReplanDiff, Step, StepId};
 use crate::skills::Skill;
 
 #[derive(Clone)]
@@ -84,7 +84,7 @@ pub struct ProfileView {
     diff: Option<ReplanDiff>,
 }
 
-async fn load_view(pool: &SqlitePool, id: i64) -> Result<ProfileView, AppError> {
+async fn load_view(pool: &SqlitePool, id: ProfileId) -> Result<ProfileView, AppError> {
     let profile = db::profile(pool, id).await?.ok_or(AppError::NotFound)?;
     let steps = db::steps(pool, id).await?;
     Ok(ProfileView {
@@ -110,26 +110,29 @@ async fn create_profile(
     State(state): State<AppState>,
     Json(input): Json<NewProfile>,
 ) -> Result<(StatusCode, Json<ProfileView>), AppError> {
-    input.validate()?;
+    let input = ValidProfile::try_from(input)?;
     let graph = state.planner.graph();
     let known = input.resolve_skills(graph);
     let id = db::create_profile(&state.pool, &input, &known).await?;
 
     let ctx = GoalContext {
-        goal: input.goal.trim(),
-        years_experience: i64::from(input.years_experience),
+        goal: input.goal(),
+        years_experience: i64::from(input.years_experience()),
         known: &known,
         catalog: graph.all(),
     };
     let (mapping, status) = state.planner.map_goal(&ctx).await;
     let gap = gap::analyze(graph, &known, &mapping.target_ids, &mapping.extra_skills);
     db::replace_gap(&state.pool, id, &gap).await?;
-    db::save_ai_note(&state.pool, id, "gap", &status).await?;
+    db::save_ai_note(&state.pool, id, AiFeature::Gap, &status).await?;
 
     Ok((StatusCode::CREATED, Json(load_view(&state.pool, id).await?)))
 }
 
-async fn get_profile(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<ProfileView> {
+async fn get_profile(
+    State(state): State<AppState>,
+    Path(id): Path<ProfileId>,
+) -> ApiResult<ProfileView> {
     Ok(Json(load_view(&state.pool, id).await?))
 }
 
@@ -140,7 +143,7 @@ pub struct AddGapItem {
 
 async fn add_gap_item(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<ProfileId>,
     Json(body): Json<AddGapItem>,
 ) -> ApiResult<ProfileView> {
     db::profile(&state.pool, id)
@@ -170,7 +173,7 @@ async fn add_gap_item(
 
 async fn remove_gap_item(
     State(state): State<AppState>,
-    Path((id, name)): Path<(i64, String)>,
+    Path((id, name)): Path<(ProfileId, String)>,
 ) -> ApiResult<ProfileView> {
     db::profile(&state.pool, id)
         .await?
@@ -183,7 +186,10 @@ async fn remove_gap_item(
 
 /// Builds the path, or re-plans it if one exists: completed steps are kept,
 /// pending steps are rewritten for whatever the gap holds now.
-async fn build_path(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<ProfileView> {
+async fn build_path(
+    State(state): State<AppState>,
+    Path(id): Path<ProfileId>,
+) -> ApiResult<ProfileView> {
     let profile = db::profile(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -209,14 +215,17 @@ async fn build_path(State(state): State<AppState>, Path(id): Path<i64>) -> ApiRe
     };
     let (drafts, status): (_, AiStatus) = state.planner.draft_path(&ctx).await;
     db::replace_pending_steps(&state.pool, id, &drafts).await?;
-    db::save_ai_note(&state.pool, id, "path", &status).await?;
+    db::save_ai_note(&state.pool, id, AiFeature::Path, &status).await?;
 
     let mut view = load_view(&state.pool, id).await?;
     view.diff = diff;
     Ok(Json(view))
 }
 
-async fn next_step(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Progress> {
+async fn next_step(
+    State(state): State<AppState>,
+    Path(id): Path<ProfileId>,
+) -> ApiResult<Progress> {
     db::profile(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -224,17 +233,23 @@ async fn next_step(State(state): State<AppState>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(progress::summarize(&steps)))
 }
 
-async fn set_done(state: &AppState, step_id: i64, done: bool) -> ApiResult<ProfileView> {
+async fn set_done(state: &AppState, step_id: StepId, done: bool) -> ApiResult<ProfileView> {
     let profile_id = db::set_step_done(&state.pool, step_id, done)
         .await?
         .ok_or(AppError::NotFound)?;
     Ok(Json(load_view(&state.pool, profile_id).await?))
 }
 
-async fn mark_done(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<ProfileView> {
+async fn mark_done(
+    State(state): State<AppState>,
+    Path(id): Path<StepId>,
+) -> ApiResult<ProfileView> {
     set_done(&state, id, true).await
 }
 
-async fn mark_undone(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<ProfileView> {
+async fn mark_undone(
+    State(state): State<AppState>,
+    Path(id): Path<StepId>,
+) -> ApiResult<ProfileView> {
     set_done(&state, id, false).await
 }

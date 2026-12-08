@@ -21,9 +21,37 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 pub const DEFAULT_MODEL: &str = "gemini-flash-latest";
 const RETRY_BACKOFF: Duration = Duration::from_millis(800);
 
+/// An API key that never shows up in `Debug` or `Display` output.
+#[derive(Clone)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ApiKey {
+    fn from(key: String) -> Self {
+        Self(key)
+    }
+}
+
+impl From<&str> for ApiKey {
+    fn from(key: &str) -> Self {
+        Self(key.to_owned())
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GeminiConfig {
-    pub api_key: String,
+    pub api_key: ApiKey,
     pub model: String,
     pub base_url: String,
     pub timeout: Duration,
@@ -145,7 +173,7 @@ impl GeminiAdvisor {
         let response = self
             .http
             .post(url)
-            .header("x-goog-api-key", &self.config.api_key)
+            .header("x-goog-api-key", self.config.api_key.expose())
             .json(body)
             .send()
             .await?;
@@ -312,6 +340,19 @@ impl LearningAdvisor for GeminiAdvisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_is_redacted_in_debug_output() {
+        let config = GeminiConfig {
+            api_key: "secret-key-123".into(),
+            model: "m".into(),
+            base_url: "u".into(),
+            timeout: Duration::from_secs(1),
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("secret-key-123"));
+        assert!(printed.contains("[redacted]"));
+    }
 
     #[test]
     fn parses_fenced_json() {
