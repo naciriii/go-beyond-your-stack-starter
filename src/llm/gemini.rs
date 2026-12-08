@@ -1,6 +1,12 @@
-//! Claude Messages API over raw HTTP (there is no official Rust SDK).
-//! Every answer is constrained to a JSON schema and parsed into typed structs.
+//! Google Gemini API (`generateContent`) over raw HTTP.
+//! Answers are requested as JSON matching a schema and parsed into typed structs.
+//!
+//! If the API rejects the schema with a 400 (schema support varies by model),
+//! the call is repeated once in plain JSON mode with the schema in the prompt,
+//! and later calls go straight to JSON mode. Either way the planner validates
+//! the answer.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,78 +15,137 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::llm::{AdvisorError, GoalContext, GoalMapping, LearningAdvisor, PathContext, PathDraft};
+use crate::profile::KnownSkill;
 
-const API_VERSION: &str = "2026-10-21";
+pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_MODEL: &str = "gemini-flash-latest";
 const RETRY_BACKOFF: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone)]
-pub struct ClaudeConfig {
+pub struct GeminiConfig {
     pub api_key: String,
     pub model: String,
     pub base_url: String,
     pub timeout: Duration,
 }
 
-pub struct ClaudeAdvisor {
+pub struct GeminiAdvisor {
     http: reqwest::Client,
-    config: ClaudeConfig,
+    config: GeminiConfig,
+    /// Set once the API rejects `responseJsonSchema`, so later calls skip it.
+    schema_unsupported: AtomicBool,
 }
 
 #[derive(Deserialize)]
-struct MessagesResponse {
-    content: Vec<ContentBlock>,
-    stop_reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ContentBlock {
-    #[serde(rename = "type")]
-    kind: String,
+#[serde(rename_all = "camelCase")]
+struct GenerateResponse {
     #[serde(default)]
-    text: String,
+    candidates: Vec<Candidate>,
+    prompt_feedback: Option<PromptFeedback>,
 }
 
-impl ClaudeAdvisor {
-    pub fn new(config: ClaudeConfig) -> Result<Self, reqwest::Error> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptFeedback {
+    block_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    content: Option<Content>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Content {
+    #[serde(default)]
+    parts: Vec<Part>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    text: Option<String>,
+    /// Thinking models return their reasoning as parts marked `thought`.
+    #[serde(default)]
+    thought: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonMode {
+    Schema,
+    Plain,
+}
+
+impl GeminiAdvisor {
+    pub fn new(config: GeminiConfig) -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder().timeout(config.timeout).build()?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            schema_unsupported: AtomicBool::new(false),
+        })
     }
 
-    /// One call with a single retry on transient failures.
+    fn body(prompt: &str, schema: &Value, mode: JsonMode) -> Value {
+        let (system, generation_config) = match mode {
+            JsonMode::Schema => (
+                SYSTEM.to_string(),
+                json!({ "responseMimeType": "application/json", "responseJsonSchema": schema }),
+            ),
+            JsonMode::Plain => (
+                format!("{SYSTEM}\nThe JSON must match this JSON Schema exactly:\n{schema}"),
+                json!({ "responseMimeType": "application/json" }),
+            ),
+        };
+        json!({
+            "systemInstruction": { "parts": [{ "text": system }] },
+            "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+            "generationConfig": generation_config
+        })
+    }
+
     async fn ask<T: DeserializeOwned>(
         &self,
-        system: &str,
         prompt: String,
         schema: Value,
-        effort: &str,
     ) -> Result<T, AdvisorError> {
-        let body = json!({
-            "model": self.config.model,
-            "max_tokens": 16000,
-            "system": system,
-            "messages": [{ "role": "user", "content": prompt }],
-            "output_config": {
-                "effort": effort,
-                "format": { "type": "json_schema", "schema": schema }
+        if !self.schema_unsupported.load(Ordering::Relaxed) {
+            let body = Self::body(&prompt, &schema, JsonMode::Schema);
+            match self.send_with_retry(&body).await {
+                Err(AdvisorError::Status { status: 400, body }) => {
+                    tracing::warn!(%body, "Gemini rejected the JSON schema, switching to plain JSON mode");
+                    self.schema_unsupported.store(true, Ordering::Relaxed);
+                }
+                other => return other,
             }
-        });
-        match self.send::<T>(&body).await {
+        }
+        let body = Self::body(&prompt, &schema, JsonMode::Plain);
+        self.send_with_retry(&body).await
+    }
+
+    /// One call with a single retry on transient failures (429, 5xx, network).
+    async fn send_with_retry<T: DeserializeOwned>(&self, body: &Value) -> Result<T, AdvisorError> {
+        match self.send(body).await {
             Err(e) if e.is_retryable() => {
-                tracing::warn!(error = %e, "Claude call failed, retrying once");
+                tracing::warn!(error = %e, "Gemini call failed, retrying once");
                 tokio::time::sleep(RETRY_BACKOFF).await;
-                self.send(&body).await
+                self.send(body).await
             }
             other => other,
         }
     }
 
     async fn send<T: DeserializeOwned>(&self, body: &Value) -> Result<T, AdvisorError> {
-        let url = format!("{}/v1/messages", self.config.base_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/models/{}:generateContent",
+            self.config.base_url.trim_end_matches('/'),
+            self.config.model
+        );
         let response = self
             .http
             .post(url)
-            .header("x-api-key", &self.config.api_key)
-            .header("anthropic-version", API_VERSION)
+            .header("x-goog-api-key", &self.config.api_key)
             .json(body)
             .send()
             .await?;
@@ -94,20 +159,46 @@ impl ClaudeAdvisor {
             });
         }
 
-        let message: MessagesResponse = response.json().await?;
-        match message.stop_reason.as_deref() {
-            Some("refusal") => return Err(AdvisorError::Refused),
-            Some("max_tokens") => return Err(AdvisorError::Truncated),
+        let reply: GenerateResponse = response.json().await?;
+        if reply.prompt_feedback.and_then(|f| f.block_reason).is_some() {
+            return Err(AdvisorError::Refused);
+        }
+        let candidate = reply
+            .candidates
+            .into_iter()
+            .next()
+            .ok_or_else(|| AdvisorError::InvalidOutput("no candidates".into()))?;
+        match candidate.finish_reason.as_deref() {
+            Some("SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII") => {
+                return Err(AdvisorError::Refused);
+            }
+            Some("MAX_TOKENS") => return Err(AdvisorError::Truncated),
             _ => {}
         }
-        let text = message
+        let text: String = candidate
             .content
-            .iter()
-            .find(|b| b.kind == "text")
-            .map(|b| b.text.as_str())
-            .ok_or_else(|| AdvisorError::InvalidOutput("no text block".into()))?;
-        serde_json::from_str(text).map_err(|e| AdvisorError::InvalidOutput(e.to_string()))
+            .map(|c| c.parts)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.thought)
+            .filter_map(|p| p.text)
+            .collect();
+        if text.trim().is_empty() {
+            return Err(AdvisorError::InvalidOutput("empty answer".into()));
+        }
+        parse_json(&text)
     }
+}
+
+/// Parses a JSON answer, tolerating a Markdown code fence around it.
+fn parse_json<T: DeserializeOwned>(text: &str) -> Result<T, AdvisorError> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(trimmed);
+    serde_json::from_str(body.trim()).map_err(|e| AdvisorError::InvalidOutput(e.to_string()))
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -117,21 +208,15 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-fn known_list(known: &[crate::profile::KnownSkill]) -> String {
+fn known_list(known: &[KnownSkill]) -> String {
     if known.is_empty() {
         return "(none)".into();
     }
     known
         .iter()
         .map(|k| {
-            format!(
-                "- {} ({})",
-                k.name,
-                serde_json::to_value(k.level)
-                    .unwrap_or_default()
-                    .as_str()
-                    .unwrap_or("")
-            )
+            let level = serde_json::to_value(k.level).unwrap_or_default();
+            format!("- {} ({})", k.name, level.as_str().unwrap_or(""))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -142,7 +227,7 @@ You are practical and honest about effort. You reuse what the developer already 
 and you say so explicitly. Answer only with JSON that matches the given schema.";
 
 #[async_trait]
-impl LearningAdvisor for ClaudeAdvisor {
+impl LearningAdvisor for GeminiAdvisor {
     async fn map_goal(&self, ctx: &GoalContext<'_>) -> Result<GoalMapping, AdvisorError> {
         let catalog = ctx
             .catalog
@@ -173,7 +258,7 @@ impl LearningAdvisor for ClaudeAdvisor {
             "required": ["target_ids", "extra_skills", "rationale"],
             "additionalProperties": false
         });
-        self.ask(SYSTEM, prompt, schema, "low").await
+        self.ask(prompt, schema).await
     }
 
     async fn draft_path(&self, ctx: &PathContext<'_>) -> Result<PathDraft, AdvisorError> {
@@ -220,6 +305,21 @@ impl LearningAdvisor for ClaudeAdvisor {
             "required": ["steps", "coach_note"],
             "additionalProperties": false
         });
-        self.ask(SYSTEM, prompt, schema, "medium").await
+        self.ask(prompt, schema).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_fenced_json() {
+        let m: GoalMapping = parse_json(
+            "```json\n{\"target_ids\":[52],\"extra_skills\":[],\"rationale\":\"x\"}\n```",
+        )
+        .unwrap();
+        assert_eq!(m.target_ids, vec![52]);
+        assert!(parse_json::<GoalMapping>("not json").is_err());
     }
 }

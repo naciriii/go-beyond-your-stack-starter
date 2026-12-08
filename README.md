@@ -1,6 +1,6 @@
 # Pathwise
 
-**Stack: Rust** (axum, tokio, sqlx + SQLite, reqwest). The interface is a JSON API plus a single-page web UI.
+**Stack: Rust** (axum, tokio, sqlx + SQLite, reqwest). **LLM: Google Gemini API.** The interface is a JSON API plus a single-page web UI.
 
 Pathwise takes a developer's current skills and a goal in their own words, such as *"I want to build backend services in Go"*. It works out which skills are missing and builds an ordered learning path with time estimates. Where possible it also says what the developer can skip because of a skill they already have.
 
@@ -9,21 +9,21 @@ Pathwise takes a developer's current skills and a goal in their own words, such 
 Requirements: Rust 1.85+ (`rustup` from https://rustup.rs).
 
 ```bash
-export ANTHROPIC_API_KEY=...   # optional; without it the basic planner is used
+export GEMINI_API_KEY=...   # free key from https://aistudio.google.com/apikey; optional, without it the basic planner is used
 cargo run
 # open http://127.0.0.1:3000
 ```
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | unset | Turns on the AI advisor |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model used by the advisor |
+| `GEMINI_API_KEY` | unset | Turns on the AI advisor |
+| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model used by the advisor |
 | `LLM_MODE` | unset | `off` disables AI; `fail` sends AI calls to an unreachable address to demo the fallback |
 | `LLM_TIMEOUT_SECS` | `60` | Per-request timeout |
 | `DATABASE_URL` | `sqlite://pathwise.db` | SQLite file, created and migrated on start |
 | `BIND` | `127.0.0.1:3000` | Listen address |
 
-Tests: `cargo test`. They need no API key, because the integration test runs against a fake Claude server.
+Tests: `cargo test`. They need no API key, because the integration tests run against a fake Gemini server.
 
 ## The five core capabilities
 
@@ -33,12 +33,12 @@ Tests: `cargo test`. They need no API key, because the integration test runs aga
 | **Gap analysis**: goal mapped onto `skills.json`, missing skills plus their prerequisites; skills can be added or removed | `POST /api/profiles/{id}/gap`, `DELETE /api/profiles/{id}/gap/{name}` · `src/gap.rs` |
 | **Learning path**: parents before children, hours per step, "skip this, you know X" hints | `POST /api/profiles/{id}/path` · `src/path.rs` |
 | **Progress check**: mark steps done, see what's next; changing the gap and re-planning keeps finished steps and reports what was added or removed | `POST /api/steps/{id}/done` (or `/undo`), `GET /api/profiles/{id}/next` · `src/progress.rs` |
-| **Agent feature**: Claude maps free-text goals to skills (including skills outside the graph, such as *Rust*) and writes tailored steps | `src/llm/`, `src/planner.rs` |
+| **Agent feature**: Gemini maps free-text goals to skills (including skills outside the graph, such as *Rust*) and writes tailored steps | `src/llm/`, `src/planner.rs` |
 
 ### When the LLM call fails
 
 - Each call has a timeout and one retry with backoff, but only for errors worth retrying: 429, 5xx, 529 and network errors.
-- Answers are constrained to a JSON schema and parsed into typed structs.
+- Answers are constrained to a JSON schema and parsed into typed structs. If Gemini rejects the schema, the client switches to plain JSON mode with the schema in the prompt.
 - After parsing, unknown skill ids are dropped, estimates are clamped, and missing steps are filled in by the basic planner. If the AI's order would put a skill before its prerequisite, the safe order is used instead.
 - If anything still fails, the deterministic planner answers and the UI shows a **Fallback** banner with the reason. You always get a path.
 

@@ -45,7 +45,7 @@ impl AiStatus {
     fn off() -> Self {
         Self {
             mode: AiMode::Off,
-            message: "AI is off (no ANTHROPIC_API_KEY). Using the basic planner.".into(),
+            message: "AI is off (no GEMINI_API_KEY). Using the basic planner.".into(),
         }
     }
 }
@@ -219,7 +219,7 @@ mod tests {
     impl LearningAdvisor for Broken {
         async fn map_goal(&self, _: &GoalContext<'_>) -> Result<GoalMapping, AdvisorError> {
             Err(AdvisorError::Status {
-                status: 529,
+                status: 503,
                 body: "overloaded".into(),
             })
         }
@@ -280,7 +280,7 @@ mod tests {
         };
         let (mapping, status) = p.map_goal(&ctx).await;
         assert_eq!(status.mode, AiMode::Fallback);
-        assert!(status.message.contains("529"));
+        assert!(status.message.contains("503"));
         assert_eq!(mapping.target_ids, vec![52]);
 
         let gap = gap_items(p.graph(), &[7, 33]);

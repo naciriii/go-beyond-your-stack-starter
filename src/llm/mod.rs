@@ -1,7 +1,7 @@
-//! The AI advisor. A trait so the real Claude client, the offline fallback
+//! The AI advisor. A trait so the real Gemini client, the offline fallback
 //! and test doubles are interchangeable.
 
-pub mod claude;
+pub mod gemini;
 pub mod offline;
 
 use async_trait::async_trait;
@@ -66,7 +66,7 @@ impl AdvisorError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Network(e) => e.is_timeout() || e.is_connect() || e.is_request(),
-            Self::Status { status, .. } => *status == 429 || *status == 529 || *status >= 500,
+            Self::Status { status, .. } => *status == 429 || *status >= 500,
             _ => false,
         }
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pathwise::llm::LearningAdvisor;
-use pathwise::llm::claude::{ClaudeAdvisor, ClaudeConfig};
+use pathwise::llm::gemini::{self, GeminiAdvisor, GeminiConfig};
 use pathwise::planner::Planner;
 use pathwise::routes::{AppState, router};
 use pathwise::skills::SkillGraph;
@@ -15,24 +15,31 @@ use tracing_subscriber::EnvFilter;
 /// real failure path (timeout, retry, fallback) can be shown on demand.
 const UNREACHABLE: &str = "http://127.0.0.1:9";
 
+fn var_or(name: &str, default: &str) -> String {
+    env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
 fn advisor_from_env() -> anyhow::Result<Option<Arc<dyn LearningAdvisor>>> {
     let mode = env::var("LLM_MODE").unwrap_or_default();
     if mode == "off" {
         return Ok(None);
     }
-    let api_key = env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    let api_key = env::var("GEMINI_API_KEY").unwrap_or_default();
     if api_key.is_empty() && mode != "fail" {
-        tracing::warn!("ANTHROPIC_API_KEY not set: AI features are off");
+        tracing::warn!("GEMINI_API_KEY not set: AI features are off");
         return Ok(None);
     }
     let base_url = if mode == "fail" {
         UNREACHABLE.to_string()
     } else {
-        env::var("ANTHROPIC_BASE_URL").unwrap_or_else(|_| "https://api.anthropic.com".into())
+        var_or("GEMINI_BASE_URL", gemini::DEFAULT_BASE_URL)
     };
-    let config = ClaudeConfig {
+    let config = GeminiConfig {
         api_key,
-        model: env::var("ANTHROPIC_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into()),
+        model: var_or("GEMINI_MODEL", gemini::DEFAULT_MODEL),
         base_url,
         timeout: Duration::from_secs(
             env::var("LLM_TIMEOUT_SECS")
@@ -42,7 +49,7 @@ fn advisor_from_env() -> anyhow::Result<Option<Arc<dyn LearningAdvisor>>> {
         ),
     };
     tracing::info!(model = %config.model, base_url = %config.base_url, "AI advisor enabled");
-    Ok(Some(Arc::new(ClaudeAdvisor::new(config)?)))
+    Ok(Some(Arc::new(GeminiAdvisor::new(config)?)))
 }
 
 #[tokio::main]

@@ -38,7 +38,7 @@ The first command should list the commits for that decision. The second should s
 | Stack you built in | Rust (axum, tokio, sqlx + SQLite, reqwest) |
 | Interface (API, CLI, UI, other) | JSON API + single-page web UI |
 | Coding agent(s) and model(s) | Claude Code, Claude Opus 5.5 |
-| LLM used in the agent feature | Claude Opus 5.5 via the Messages API (`claude-opus-5-5`, configurable) |
+| LLM used in the agent feature | Google Gemini via the Gemini API (`gemini-flash-latest`, configurable); see D6 |
 | Extensions built, if any | Transfer hints (what to skip because of a skill you know); replan diff; forced-failure demo mode |
 
 ## Decisions
@@ -103,8 +103,20 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D5"`
 - **Looking back:** fine for a demo; a larger UI would get a proper frontend.
 
+### D6. Switch the LLM from Claude to Gemini
+
+- **When:** day 5
+- **Area:** agent feature
+- **Context:** my Claude account has no API key access. The agent feature needs a real LLM in the demo, and the rules say a paid plan isn't required.
+- **Options considered:** keep Claude (paid API account needed); Gemini through its OpenAI-compatible endpoint; Gemini through its own `generateContent` API.
+- **Choice:** Gemini's own API with a free key, model `gemini-flash-latest` (configurable). The JSON schema goes in `responseJsonSchema`. If Gemini rejects the schema with a 400, the client switches once, and then for good, to plain JSON mode with the schema in the prompt. Thought parts are skipped, and safety blocks count as refusals.
+- **Why:** free access. Forum reports said the OpenAI-compatible layer sometimes ignores schemas, so the native API is the safer route. The `LearningAdvisor` trait from D3 meant only the client and its tests changed; the planner, its validation and the fallback stayed the same.
+- **Agent's role:** I asked for the switch. The agent first added Gemini next to Claude; I had that undone and asked for Gemini *instead of* Claude, which is what this commit does.
+- **Commits:** see `git log --grep="Decision: D6"`
+- **Looking back:** same choice given the constraint. Free-tier rate limits are the main risk, and the fallback planner covers them.
+
 ## Anything else
 
 - Built in a short window, so each decision lists day 5.
-- The live Claude API was not called from this environment (no key). The request format follows the API docs and is covered by a fake-server test.
+- The request format follows the Gemini API docs and is covered by fake-server tests.
 - Next: cache AI answers, a "20 minutes before stand-up" mode that splits steps into short sessions, and edges between skills beyond parent/child.

@@ -1,37 +1,40 @@
-//! End-to-end through the HTTP router, with a fake Claude server on a local port.
+//! End-to-end through the HTTP router, with a fake Gemini server on a local port.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::extract::Path;
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use pathwise::llm::LearningAdvisor;
-use pathwise::llm::claude::{ClaudeAdvisor, ClaudeConfig};
+use pathwise::llm::gemini::{GeminiAdvisor, GeminiConfig};
 use pathwise::planner::Planner;
 use pathwise::routes::{AppState, router};
 use pathwise::skills::SkillGraph;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-/// Answers like the Messages API: a structured JSON answer in a text block.
-/// The first call fails with 529 to exercise the retry.
-async fn fake_claude() -> (String, Arc<AtomicUsize>) {
+/// Answers like `generateContent`: a thought part, then the JSON answer.
+/// The first call fails with 503 to exercise the retry.
+async fn fake_gemini() -> (String, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let app = Router::new().route(
-        "/v1/messages",
-        post(move |Json(body): Json<Value>| {
+        "/v1beta/models/{*rest}",
+        post(move |Path(rest): Path<String>, headers: HeaderMap, Json(body): Json<Value>| {
             let counter = counter.clone();
             async move {
+                assert_eq!(rest, "gemini-test:generateContent");
+                assert_eq!(headers["x-goog-api-key"], "test");
                 if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return (StatusCode::from_u16(529).unwrap(), Json(json!({"type": "error"})));
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": {"code": 503}})));
                 }
-                let prompt = body["messages"][0]["content"].as_str().unwrap_or_default();
-                assert!(body["output_config"]["format"]["schema"].is_object());
+                assert!(body["generationConfig"]["responseJsonSchema"].is_object());
+                let prompt = body["contents"][0]["parts"][0]["text"].as_str().unwrap_or_default();
                 let answer = if prompt.contains("Skill catalog") {
                     json!({"target_ids": [52, 13], "extra_skills": ["Go modules"], "rationale": "Go plus Docker for backend work."})
                 } else {
@@ -42,8 +45,13 @@ async fn fake_claude() -> (String, Arc<AtomicUsize>) {
                     ], "coach_note": "Language first, then packaging."})
                 };
                 (StatusCode::OK, Json(json!({
-                    "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": answer.to_string()}],
-                    "stop_reason": "end_turn"
+                    "candidates": [{
+                        "content": {"role": "model", "parts": [
+                            {"text": "thinking about it", "thought": true},
+                            {"text": answer.to_string()}
+                        ]},
+                        "finishReason": "STOP"
+                    }]
                 })))
             }
         }),
@@ -51,14 +59,14 @@ async fn fake_claude() -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), calls)
+    (format!("http://{addr}/v1beta"), calls)
 }
 
-fn claude(base_url: String) -> Arc<dyn LearningAdvisor> {
+fn gemini(base_url: String) -> Arc<dyn LearningAdvisor> {
     Arc::new(
-        ClaudeAdvisor::new(ClaudeConfig {
+        GeminiAdvisor::new(GeminiConfig {
             api_key: "test".into(),
-            model: "claude-opus-5-5".into(),
+            model: "gemini-test".into(),
             base_url,
             timeout: Duration::from_secs(2),
         })
@@ -110,8 +118,8 @@ fn names(v: &Value, key: &str, field: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn full_flow_with_ai() {
-    let (url, calls) = fake_claude().await;
-    let app = app(Some(claude(url))).await;
+    let (url, calls) = fake_gemini().await;
+    let app = app(Some(gemini(url))).await;
 
     let (status, view) = call(&app, "POST", "/api/profiles", Some(new_profile())).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -165,7 +173,7 @@ async fn full_flow_with_ai() {
 
 #[tokio::test]
 async fn unreachable_ai_still_gives_a_path() {
-    let app = app(Some(claude("http://127.0.0.1:9".into()))).await;
+    let app = app(Some(gemini("http://127.0.0.1:9".into()))).await;
     let (status, view) = call(&app, "POST", "/api/profiles", Some(new_profile())).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(view["ai"][0]["mode"], "fallback");
