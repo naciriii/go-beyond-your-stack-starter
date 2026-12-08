@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pathwise</title>
+<style>
+  :root { --bg:#f7f7f4; --card:#fff; --ink:#1c1c1a; --muted:#6b6b66; --line:#e3e2dc; --accent:#2f5d50; --accent-soft:#e3eee9; --warn:#8a5a00; --warn-soft:#fbf1dc; --bad:#a33; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151614; --card:#1e1f1c; --ink:#ecebe6; --muted:#9b9a93; --line:#33342f; --accent:#7fbfa9; --accent-soft:#233530; --warn:#e5b860; --warn-soft:#3a2f17; --bad:#f08080; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 80px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.02em; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  .lede { color: var(--muted); margin: 4px 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  label { display:block; font-weight:600; font-size:13px; margin: 12px 0 4px; }
+  input, select, textarea { font: inherit; color: inherit; background: var(--bg); border:1px solid var(--line); border-radius:6px; padding:7px 9px; width:100%; }
+  textarea { min-height: 60px; resize: vertical; }
+  .row { display:flex; gap:8px; align-items:center; margin-bottom:6px; }
+  .row input { flex: 1; } .row select { width: 140px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: progress; }
+  .link { border: none; background: none; color: var(--accent); padding: 0; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin: 8px 0 12px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:999px; padding:3px 6px 3px 10px; font-size:13px; }
+  .chip small { color: var(--muted); }
+  .chip button { border:none; padding:0 4px; background:none; color:var(--muted); }
+  .note { border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; font-size: 14px; }
+  .note.ai { background: var(--accent-soft); }
+  .note.fallback, .note.off { background: var(--warn-soft); color: var(--warn); }
+  .note b { text-transform: uppercase; font-size: 11px; letter-spacing: .06em; margin-right: 6px; }
+  .bar { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin: 6px 0 4px; }
+  .bar > div { height: 100%; background: var(--accent); transition: width .3s; }
+  .meta { color: var(--muted); font-size: 13px; }
+  ol.steps { list-style: none; padding: 0; margin: 12px 0 0; }
+  .step { display:grid; grid-template-columns: 24px 1fr auto; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .step.done .title { text-decoration: line-through; color: var(--muted); }
+  .step.next { background: var(--accent-soft); margin: 0 -20px; padding: 12px 20px; }
+  .step input { width: 18px; height: 18px; margin-top: 3px; }
+  .title { font-weight: 600; }
+  .hint { font-size: 13px; color: var(--accent); margin-top: 4px; }
+  .tag { font-size: 11px; border:1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--muted); margin-left: 6px; font-weight: 400; }
+  .hours { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .diff { font-size: 14px; margin-bottom: 12px; }
+  .diff .add { color: var(--accent); } .diff .rm { color: var(--bad); }
+  .error { color: var(--bad); margin-top: 8px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pathwise</h1>
+  <p class="lede">Tell us what you know and where you want to go. Get a path you can work through step by step.</p>
+
+  <section id="profile-form">
+    <h2>1 · Your skill profile</h2>
+    <label for="name">Name</label>
+    <input id="name" placeholder="Sam">
+    <label for="years">Years of experience</label>
+    <input id="years" type="number" min="0" max="60" value="3">
+    <label>Your current stack</label>
+    <div id="skill-rows"></div>
+    <button class="link" id="add-row" type="button">+ add a skill</button>
+    <label for="goal">Which stack or role do you want to learn?</label>
+    <textarea id="goal" placeholder="e.g. I want to build backend services in Go"></textarea>
+    <p><button class="primary" id="create">Analyze my gap</button></p>
+    <div class="error" id="form-error"></div>
+  </section>
+
+  <section id="gap" class="hidden">
+    <h2>2 · Gap analysis</h2>
+    <div id="gap-note"></div>
+    <div class="meta">Skills you still need. Remove what doesn't fit, add what's missing.</div>
+    <div class="chips" id="gap-chips"></div>
+    <div class="row">
+      <input id="gap-add" placeholder="Add a skill, e.g. Redis" list="skill-list">
+      <button id="gap-add-btn">Add</button>
+    </div>
+    <p><button class="primary" id="plan">Build my learning path</button></p>
+  </section>
+
+  <section id="path" class="hidden">
+    <h2>3 · Learning path</h2>
+    <div id="path-note"></div>
+    <div id="diff"></div>
+    <div class="meta" id="progress-text"></div>
+    <div class="bar"><div id="progress-bar" style="width:0"></div></div>
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <datalist id="skill-list"></datalist>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let profileId = null;
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) node.append(c);
+  return node;
+}
+
+async function api(method, url, body) {
+  const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function busy(button, fn) {
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Thinking…";
+  try { await fn(); } catch (e) { alert(e.message); } finally { button.disabled = false; button.textContent = label; }
+}
+
+function skillRow(name = "", level = "intermediate") {
+  const select = el("select", {}, ...["beginner", "intermediate", "expert"].map((l) => el("option", { value: l }, l)));
+  select.value = level;
+  const row = el("div", { class: "row" }, el("input", { value: name, placeholder: "e.g. TypeScript", list: "skill-list" }), select);
+  row.append(el("button", { type: "button", onclick: () => row.remove(), "aria-label": "remove" }, "×"));
+  $("skill-rows").append(row);
+}
+
+function aiNote(view, kind) {
+  const n = view.ai.find((a) => a.kind === kind);
+  if (!n) return null;
+  const label = { ai: "AI", fallback: "Fallback", off: "Offline" }[n.mode] || n.mode;
+  return el("div", { class: `note ${n.mode}` }, el("b", {}, label), n.message);
+}
+
+function render(view) {
+  profileId = view.profile.id;
+  $("gap").classList.remove("hidden");
+  $("gap-note").replaceChildren(aiNote(view, "gap") || "");
+  $("gap-chips").replaceChildren(...view.gap.map((g) =>
+    el("span", { class: "chip" }, g.name, el("small", {}, g.source),
+      el("button", { title: "remove", onclick: () => api("DELETE", `/api/profiles/${profileId}/gap/${encodeURIComponent(g.name)}`).then(render).catch((e) => alert(e.message)) }, "×"))));
+  $("plan").textContent = view.steps.length ? "Re-plan with these skills" : "Build my learning path";
+
+  if (!view.steps.length) { $("path").classList.add("hidden"); return; }
+  $("path").classList.remove("hidden");
+  $("path-note").replaceChildren(aiNote(view, "path") || "");
+
+  const d = view.diff;
+  $("diff").replaceChildren(d ? el("div", { class: "diff" },
+    "Re-planned: kept ", String(d.kept_done.length), " done step(s). ",
+    d.added.length ? el("span", { class: "add" }, `+ ${d.added.join(", ")} `) : null,
+    d.removed.length ? el("span", { class: "rm" }, `− ${d.removed.join(", ")}`) : null,
+    !d.added.length && !d.removed.length ? "No skill changes, pending steps refreshed." : null) : "");
+
+  const p = view.progress;
+  $("progress-text").textContent = `${p.done_steps}/${p.total_steps} steps · ${p.remaining_hours.toFixed(1)} h left of ${p.total_hours.toFixed(1)} h · ` +
+    (p.next ? `Next: ${p.next.title}` : "All done 🎉");
+  $("progress-bar").style.width = `${p.percent}%`;
+
+  $("steps").replaceChildren(...view.steps.map((s) => {
+    const box = el("input", { type: "checkbox", "aria-label": `done: ${s.title}` });
+    box.checked = s.done;
+    box.addEventListener("change", () => api("POST", `/api/steps/${s.id}/${box.checked ? "done" : "undo"}`).then(render).catch((e) => alert(e.message)));
+    const isNext = p.next && p.next.id === s.id;
+    return el("li", { class: `step${s.done ? " done" : ""}${isNext ? " next" : ""}` },
+      box,
+      el("div", {},
+        el("div", { class: "title" }, s.title, el("span", { class: "tag" }, s.skill_name), s.source === "ai" ? el("span", { class: "tag" }, "AI") : null),
+        el("div", {}, s.description),
+        s.transfer_hint ? el("div", { class: "hint" }, "↷ ", s.transfer_hint) : null),
+      el("div", { class: "hours" }, `${s.est_hours} h`));
+  }));
+}
+
+$("add-row").addEventListener("click", () => skillRow());
+$("create").addEventListener("click", (e) => busy(e.target, async () => {
+  $("form-error").textContent = "";
+  const skills = [...$("skill-rows").children].map((r) => ({ name: r.querySelector("input").value, level: r.querySelector("select").value })).filter((s) => s.name.trim());
+  try {
+    const view = await api("POST", "/api/profiles", { name: $("name").value, years_experience: Number($("years").value) || 0, goal: $("goal").value, skills });
+    history.replaceState(null, "", `?profile=${view.profile.id}`);
+    render(view);
+  } catch (err) { $("form-error").textContent = err.message; }
+}));
+$("gap-add-btn").addEventListener("click", () => {
+  const name = $("gap-add").value.trim();
+  if (!name || !profileId) return;
+  api("POST", `/api/profiles/${profileId}/gap`, { name }).then((v) => { $("gap-add").value = ""; render(v); }).catch((e) => alert(e.message));
+});
+$("plan").addEventListener("click", (e) => busy(e.target, async () => render(await api("POST", `/api/profiles/${profileId}/path`))));
+
+skillRow("TypeScript", "expert"); skillRow("React", "intermediate");
+api("GET", "/api/skills").then((skills) => $("skill-list").replaceChildren(...skills.map((s) => el("option", { value: s.name }))));
+const saved = new URLSearchParams(location.search).get("profile");
+if (saved) api("GET", `/api/profiles/${saved}`).then((v) => {
+  $("name").value = v.profile.name; $("years").value = v.profile.years_experience; $("goal").value = v.profile.goal;
+  $("skill-rows").replaceChildren(); v.skills.forEach((s) => skillRow(s.name, s.level));
+  render(v);
+}).catch(() => {});
+</script>
+</body>
+</html>

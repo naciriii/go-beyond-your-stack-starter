@@ -91,6 +91,20 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** see `git log --grep="Decision: D4"`
 - **Looking back:** I'd add the API's server-side refusal fallbacks once tested against the live API.
 
+### D5. Static single page instead of server-rendered templates
+
+- **When:** day 5
+- **Area:** interface
+- **Context:** the plan said askama templates with htmx. The API already returns everything the UI needs.
+- **Options considered:** askama + htmx; one static HTML page with vanilla JS, compiled into the binary with `include_str!`.
+- **Choice:** the static page. It covers the flow skills → goal → gap (add/remove) → path → checkboxes, re-planning with a diff, and the AI/fallback banners.
+- **Why:** there's one source of truth (the JSON API), no template build step and no extra crates, and it's still one binary. All text is inserted with `textContent`/DOM nodes, so AI output can't inject HTML. Trade-off: less idiomatic Rust on the UI side.
+- **Agent's role:** the agent suggested the switch to save time before the deadline.
+- **Commits:** see `git log --grep="Decision: D5"`
+- **Looking back:** fine for a demo; a larger UI would get a proper frontend.
+
 ## Anything else
 
-Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
+- Built in a short window, so each decision lists day 5.
+- The live Claude API was not called from this environment (no key). The request format follows the API docs and is covered by a fake-server test.
+- Next: cache AI answers, a "20 minutes before stand-up" mode that splits steps into short sessions, and edges between skills beyond parent/child.
