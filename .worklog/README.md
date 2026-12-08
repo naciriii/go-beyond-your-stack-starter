@@ -35,45 +35,25 @@ The first command should list the commits for that decision. The second should s
 
 | | |
 |---|---|
-| Stack you built in | |
-| Interface (API, CLI, UI, other) | |
-| Coding agent(s) and model(s) | |
-| LLM used in the agent feature | |
-| Extensions built, if any | |
+| Stack you built in | Rust (axum, tokio, sqlx + SQLite, reqwest) |
+| Interface (API, CLI, UI, other) | JSON API + single-page web UI |
+| Coding agent(s) and model(s) | Claude Code, Claude Opus 5.5 |
+| LLM used in the agent feature | Claude Opus 5.5 via the Messages API (`claude-opus-5-5`, configurable) |
+| Extensions built, if any | Transfer hints (what to skip because of a skill you know); replan diff; forced-failure demo mode |
 
 ## Decisions
 
-Copy the block below once per decision.
+### D1. Rust with axum, sqlx and SQLite
 
-### D1. Title of the decision
-
-- **When:** day 1, 2, 3, 4 or 5
-- **Area:** for example architecture, data, testing, tooling, interface, agent setup
-- **Context:** what problem or question you faced
-- **Options considered:** the alternatives you weighed, at least two
-- **Choice:** what you went with
-- **Why:** the reasons, including trade-offs you accepted
-- **Agent's role:** what you asked your coding agent to do here, and where you steered, corrected or overruled it
-- **Commits:** short hashes of the commits tagged `Decision: D1`, filled in as you go
-- **Looking back:** would you decide the same way? What would you change with more time?
-
----
-
-### Example
-
-*Delete this example before you submit.*
-
-### D1. Use one shared formatter config instead of editor defaults
-
-- **When:** day 1
-- **Area:** tooling
-- **Context:** files written by the agent and by me were formatted differently, which made diffs noisy.
-- **Options considered:** rely on editor defaults; add a formatter with a config file in the repo.
-- **Choice:** a formatter with a config file, run before every commit.
-- **Why:** clean diffs make the agent's changes easier to review. Trade-off: one extra setup step.
-- **Agent's role:** I asked the agent to add the config and reformat the repo, then checked that only whitespace changed.
-- **Commits:** `a1b2c3d`, `e4f5a6b`
-- **Looking back:** same choice. I'd set it up before the first commit next time.
+- **When:** day 5
+- **Area:** architecture
+- **Context:** the assigned distance allows Rust. We need an HTTP API, a small UI and persistence, all of it by the deadline.
+- **Options considered:** axum or actix-web for HTTP; SQLite or PostgreSQL for storage; a separate frontend build or a page served by the binary.
+- **Choice:** axum + tokio, sqlx on SQLite with embedded migrations, one binary that serves both the API and the page.
+- **Why:** axum is the most common choice in the tokio ecosystem and is easy to test with `tower::ServiceExt::oneshot`. SQLite needs no setup for reviewers (`cargo run` and it works). Trade-off: no concurrent writers at scale, which doesn't matter here.
+- **Agent's role:** I chose Rust and an API with a small UI. The agent proposed the crates and set up the project; I approved the plan before any code.
+- **Commits:** see `git log --grep="Decision: D1"`
+- **Looking back:** same choice.
 
 ## Anything else
 
